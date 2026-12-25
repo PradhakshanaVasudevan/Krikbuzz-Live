@@ -11,6 +11,7 @@ import { ChatRateLimiter } from '../utils/chatRateLimiter.js';
 import { aiOutputSchema } from '../validators/aiValidators.js';
 
 const DEFAULT_TIMEOUT_MS = 15000;
+const MAX_OUTPUT_TOKENS = 1500;
 const AI_DISCLAIMER =
   'AI-generated interpretation grounded strictly in persisted match statistics.';
 
@@ -31,16 +32,24 @@ export function setGeminiClientOverride(client) {
   customClientOverride = client;
 }
 
+function normalizeApiKey(rawKey) {
+  return String(rawKey || '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+}
+
 function getGeminiClient() {
   if (customClientOverride) return customClientOverride;
 
-  if (!env.geminiApiKey) {
+  const cleanKey = normalizeApiKey(env.geminiApiKey);
+  if (!cleanKey) {
     throw new ApiError(503, 'Gemini AI insights are not configured on the server.');
   }
 
-  if (!cachedDefaultClient || cachedDefaultKey !== env.geminiApiKey) {
-    cachedDefaultClient = new GoogleGenAI({ apiKey: env.geminiApiKey });
-    cachedDefaultKey = env.geminiApiKey;
+  if (!cachedDefaultClient || cachedDefaultKey !== cleanKey) {
+    cachedDefaultClient = new GoogleGenAI({ apiKey: cleanKey });
+    cachedDefaultKey = cleanKey;
   }
 
   return cachedDefaultClient;
@@ -105,19 +114,84 @@ function buildSystemPrompt(type, context) {
   ].join('\n');
 }
 
+export function sanitizeProviderMessage(rawMessage) {
+  const text = String(rawMessage || '')
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/([?&](?:key|api_key|apiKey|token)=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (text.length > 300) {
+    return `${text.slice(0, 300)}...`;
+  }
+  return text;
+}
+
+function logGeminiDiagnostic(err, { model, type }) {
+  if (env.nodeEnv === 'test') return;
+  const status = err?.status || err?.statusCode || null;
+  const code = err?.code || err?.error?.status || null;
+  console.error('[GeminiError]', {
+    provider: 'gemini',
+    model,
+    type,
+    name: err?.name || 'Error',
+    status,
+    code,
+    message: sanitizeProviderMessage(err?.message),
+  });
+}
+
 function mapGeminiError(err) {
   if (err instanceof ApiError) return err;
 
-  const msg = String(err?.message || '').toLowerCase();
-  const status = err?.status || err?.statusCode || err?.code;
+  const rawMsg = String(err?.message || '');
+  const msg = rawMsg.toLowerCase();
+  const status = Number(err?.status || err?.statusCode || 0);
+  const code = String(err?.code || err?.error?.status || '').toUpperCase();
 
   if (err?.name === 'TimeoutError' || msg.includes('timed out') || msg.includes('timeout')) {
     return new ApiError(504, 'AI insight request timed out. Please try again.');
   }
-  if (status === 429 || msg.includes('quota') || msg.includes('rate limit') || msg.includes('resource_exhausted')) {
+  if (
+    status === 429 ||
+    code === 'RESOURCE_EXHAUSTED' ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('resource_exhausted')
+  ) {
     return new ApiError(429, 'AI provider rate limit reached. Please try again shortly.');
   }
-  if (status === 503 || status === 502 || status === 500 || msg.includes('unavailable') || msg.includes('network')) {
+  if (
+    status === 401 ||
+    status === 403 ||
+    code === 'UNAUTHENTICATED' ||
+    code === 'PERMISSION_DENIED' ||
+    msg.includes('api key not valid') ||
+    msg.includes('api_key_invalid') ||
+    msg.includes('permission_denied') ||
+    msg.includes('unauthenticated')
+  ) {
+    return new ApiError(503, 'AI service authentication failed. Please contact the administrator.');
+  }
+  if (
+    status === 404 ||
+    code === 'NOT_FOUND' ||
+    (msg.includes('model') && msg.includes('not found'))
+  ) {
+    return new ApiError(503, 'Configured AI model is unavailable.');
+  }
+  if (status === 400 || code === 'INVALID_ARGUMENT' || msg.includes('invalid_argument')) {
+    return new ApiError(502, 'AI request configuration was rejected by the provider.');
+  }
+  if (
+    status === 503 ||
+    status === 502 ||
+    status === 500 ||
+    msg.includes('unavailable') ||
+    msg.includes('network')
+  ) {
     return new ApiError(503, 'AI insight service is temporarily unavailable.');
   }
 
@@ -135,14 +209,15 @@ async function callGeminiWithTimeout(client, { model, prompt, timeoutMs }) {
   });
 
   try {
+    // Omit deprecated `temperature` for compatibility with gemini-3.5-flash-lite & newer models.
+    // Generous maxOutputTokens prevents thinking tokens from truncating structured JSON output.
     const response = await Promise.race([
       client.models.generateContent({
         model,
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
-          temperature: 0.3,
-          maxOutputTokens: 700,
+          maxOutputTokens: MAX_OUTPUT_TOKENS,
         },
       }),
       timeoutPromise,
@@ -281,6 +356,7 @@ export async function generateMatchInsight({
       timeoutMs,
     });
   } catch (err) {
+    logGeminiDiagnostic(err, { model: env.geminiModel, type });
     throw mapGeminiError(err);
   }
 
@@ -289,6 +365,17 @@ export async function generateMatchInsight({
   const validated = aiOutputSchema.safeParse(parsedJson);
 
   if (!validated.success) {
+    if (env.nodeEnv !== 'test') {
+      console.error('[GeminiInvalidOutput]', {
+        provider: 'gemini',
+        model: env.geminiModel,
+        type,
+        finishReason: rawResponse?.candidates?.[0]?.finishReason || null,
+        textLength: typeof text === 'string' ? text.length : 0,
+        parsedJson: Boolean(parsedJson),
+        issueCount: validated.error?.issues?.length || 0,
+      });
+    }
     throw new ApiError(502, 'AI provider returned an invalid insight format.');
   }
 

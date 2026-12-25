@@ -20,6 +20,7 @@ const { AiInsightCache, aiInsightCache } = await import('../src/utils/aiCache.js
 const {
   aiRateLimiter,
   generateMatchInsight,
+  sanitizeProviderMessage,
   setGeminiClientOverride,
 } = await import('../src/services/geminiService.js');
 
@@ -253,11 +254,13 @@ describe('Gemini AI APIs, mocked provider, errors, caching & rate limit', () => 
   test('Generates grounded insight, caches response, never sends PII, and never mutates match data', async () => {
     let callCount = 0;
     let capturedPrompt = '';
+    let capturedConfig = null;
     setGeminiClientOverride({
       models: {
-        generateContent: async ({ contents }) => {
+        generateContent: async ({ contents, config }) => {
           callCount += 1;
           capturedPrompt = contents;
+          capturedConfig = config;
           return { text: validAiJson('Rohit sparks explosive start') };
         },
       },
@@ -277,6 +280,11 @@ describe('Gemini AI APIs, mocked provider, errors, caching & rate limit', () => 
     assert.equal(d1.insight.headline, 'Rohit sparks explosive start');
     assert.equal(d1.sourceSnapshot.totalRuns, 14);
     assert.equal(callCount, 1);
+
+    // Ensure deprecated temperature is omitted and output token limit is adequate for JSON
+    assert.equal('temperature' in capturedConfig, false);
+    assert.equal(capturedConfig.responseMimeType, 'application/json');
+    assert.ok(capturedConfig.maxOutputTokens >= 1500);
 
     // Ensure zero PII or secrets leaked into prompt
     assert.equal(capturedPrompt.includes('aifan@secret.local'), false);
@@ -379,5 +387,72 @@ describe('Gemini AI APIs, mocked provider, errors, caching & rate limit', () => 
         }),
       (err) => err?.statusCode === 504
     );
+  });
+
+  test('Maps 400/403/404 provider errors safely and redacts secrets from diagnostic messages', async () => {
+    // 1. Secret redaction check
+    const raw =
+      'Request failed for https://example.com?key=AIzaSySecret1234567890 with Bearer my.jwt.token';
+    const sanitized = sanitizeProviderMessage(raw);
+    assert.equal(sanitized.includes('AIzaSySecret1234567890'), false);
+    assert.equal(sanitized.includes('my.jwt.token'), false);
+    assert.match(sanitized, /\[REDACTED/);
+
+    // 2. 400 INVALID_ARGUMENT -> 502 safe config message
+    setGeminiClientOverride({
+      models: {
+        generateContent: async () => {
+          const e = new Error('INVALID_ARGUMENT: unsupported parameter');
+          e.status = 400;
+          throw e;
+        },
+      },
+    });
+    const badArgRes = await fetch(`${baseUrl}/api/matches/${matchId}/ai/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ type: 'summary', forceRefresh: true }),
+    });
+    assert.equal(badArgRes.status, 502);
+    const badArgBody = await badArgRes.json();
+    assert.match(badArgBody.error, /configuration was rejected/i);
+
+    // 3. 403 / API_KEY_INVALID -> 503 safe auth message
+    setGeminiClientOverride({
+      models: {
+        generateContent: async () => {
+          const e = new Error('API key not valid. Please pass a valid API key.');
+          e.status = 403;
+          throw e;
+        },
+      },
+    });
+    const authErrRes = await fetch(`${baseUrl}/api/matches/${matchId}/ai/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ type: 'momentum', forceRefresh: true }),
+    });
+    assert.equal(authErrRes.status, 503);
+    const authErrBody = await authErrRes.json();
+    assert.match(authErrBody.error, /authentication failed/i);
+
+    // 4. 404 model not found -> 503 safe model message
+    setGeminiClientOverride({
+      models: {
+        generateContent: async () => {
+          const e = new Error('models/gemini-bad is not found for API version v1beta');
+          e.status = 404;
+          throw e;
+        },
+      },
+    });
+    const modelErrRes = await fetch(`${baseUrl}/api/matches/${matchId}/ai/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ type: 'players', forceRefresh: true }),
+    });
+    assert.equal(modelErrRes.status, 503);
+    const modelErrBody = await modelErrRes.json();
+    assert.match(modelErrBody.error, /model is unavailable/i);
   });
 });

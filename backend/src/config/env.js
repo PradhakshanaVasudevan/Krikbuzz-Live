@@ -17,8 +17,8 @@ export const env = {
   clientOrigins: parseOrigins(process.env.CLIENT_ORIGIN),
   simulatorEnabled: process.env.SIMULATOR_ENABLED !== 'false',
   simulatorIntervalMs: Number(process.env.SIMULATOR_INTERVAL_MS) || 2500,
-  geminiApiKey: process.env.GEMINI_API_KEY || '',
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+  geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
+  geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
 };
 
 export function assertRequiredEnv() {
