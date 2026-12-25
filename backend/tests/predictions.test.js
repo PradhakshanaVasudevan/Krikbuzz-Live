@@ -16,8 +16,9 @@ const { Match } = await import('../src/models/Match.js');
 const { Innings } = await import('../src/models/Innings.js');
 const { Prediction } = await import('../src/models/Prediction.js');
 const { computeMatchPrediction } = await import('../src/utils/predictionEngine.js');
+const { resolveSafeTestMongoUri } = await import('./testDbGuard.js');
 
-const realMongoUri = process.env.TEST_MONGO_URI || process.env.MONGO_URI || '';
+const safeTestDb = resolveSafeTestMongoUri();
 
 function clone(obj) {
   if (obj === null || typeof obj !== 'object') return obj;
@@ -406,12 +407,9 @@ describe('Prediction APIs, validation & RBAC (in-memory Mongoose store)', () => 
 });
 
 describe('MongoDB Atlas live prediction persistence', () => {
-  const skipReason = realMongoUri
-    ? false
-    : 'MONGO_URI / TEST_MONGO_URI is not set in this environment';
-
-  test('enforces unique (matchId, edition, userId) index in Atlas', { skip: skipReason }, async () => {
-    await connectDB(realMongoUri);
+  test('enforces unique (matchId, edition, userId) index in Atlas', { skip: safeTestDb.skipReason }, async () => {
+    await connectDB(safeTestDb.uri);
+    await Prediction.init();
     const matchId = new mongoose.Types.ObjectId();
     const userId = new mongoose.Types.ObjectId();
     try {

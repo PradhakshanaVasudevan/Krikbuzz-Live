@@ -23,8 +23,9 @@ const { User } = await import('../src/models/User.js');
 const { authenticate, authorize } = await import('../src/middleware/auth.js');
 const { errorHandler } = await import('../src/middleware/errorHandler.js');
 const { signupSchema, loginSchema } = await import('../src/validators/authValidators.js');
+const { resolveSafeTestMongoUri } = await import('./testDbGuard.js');
 
-const realMongoUri = process.env.TEST_MONGO_URI || process.env.MONGO_URI || '';
+const safeTestDb = resolveSafeTestMongoUri();
 
 function startTestServer(expressApp) {
   return new Promise((resolve) => {
@@ -441,12 +442,9 @@ describe('Auth API contracts, JWT middleware & RBAC (in-memory User store)', () 
 });
 
 describe('MongoDB Atlas live persistence', () => {
-  const skipReason = realMongoUri
-    ? false
-    : 'MONGO_URI / TEST_MONGO_URI is not set in this environment';
-
-  test('persists user document with hashed password and enforces unique email', { skip: skipReason }, async () => {
-    await connectDB(realMongoUri);
+  test('persists user document with hashed password and enforces unique email', { skip: safeTestDb.skipReason }, async () => {
+    await connectDB(safeTestDb.uri);
+    await User.init();
     const testEmail = `test-${Date.now()}@krikbuzz-test.local`;
     try {
       const created = await User.create({

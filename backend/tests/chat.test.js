@@ -18,8 +18,9 @@ const { ChatMessage, MAX_CHAT_LENGTH } = await import('../src/models/ChatMessage
 const { chatRateLimiter, ChatRateLimiter } = await import('../src/utils/chatRateLimiter.js');
 const { checkMessageModeration, parseChatLimit, sendChatMessageSchema } = await import('../src/validators/chatValidators.js');
 const { wsHub } = await import('../src/sockets/wsHub.js');
+const { resolveSafeTestMongoUri } = await import('./testDbGuard.js');
 
-const realMongoUri = process.env.TEST_MONGO_URI || process.env.MONGO_URI || '';
+const safeTestDb = resolveSafeTestMongoUri();
 
 function clone(obj) {
   if (obj === null || typeof obj !== 'object') return obj;
@@ -444,12 +445,9 @@ describe('Chat REST APIs, WS chat rooms, pagination & moderation (in-memory stor
 });
 
 describe('MongoDB Atlas live chat persistence', () => {
-  const skipReason = realMongoUri
-    ? false
-    : 'MONGO_URI / TEST_MONGO_URI is not set in this environment';
-
-  test('persists ChatMessage and enforces unique (matchId, userId, clientMessageId)', { skip: skipReason }, async () => {
-    await connectDB(realMongoUri);
+  test('persists ChatMessage and enforces unique (matchId, userId, clientMessageId)', { skip: safeTestDb.skipReason }, async () => {
+    await connectDB(safeTestDb.uri);
+    await ChatMessage.init();
     const matchId = new mongoose.Types.ObjectId();
     const userId = new mongoose.Types.ObjectId();
     try {

@@ -24,8 +24,9 @@ const {
   formatOvers,
   getBallBadge,
 } = await import('../src/utils/cricketScoring.js');
+const { resolveSafeTestMongoUri } = await import('./testDbGuard.js');
 
-const realMongoUri = process.env.TEST_MONGO_URI || process.env.MONGO_URI || '';
+const safeTestDb = resolveSafeTestMongoUri();
 
 function startServer(expressApp) {
   return new Promise((resolve) => {
@@ -583,12 +584,9 @@ describe('Match APIs, replay, simulator & RBAC (in-memory Mongoose store)', () =
 });
 
 describe('MongoDB Atlas live match persistence', () => {
-  const skipReason = realMongoUri
-    ? false
-    : 'MONGO_URI / TEST_MONGO_URI is not set in this environment';
-
-  test('persists Match, Innings, and Ball with unique (matchId, seq) index', { skip: skipReason }, async () => {
-    await connectDB(realMongoUri);
+  test('persists Match, Innings, and Ball with unique (matchId, seq) index', { skip: safeTestDb.skipReason }, async () => {
+    await connectDB(safeTestDb.uri);
+    await Promise.all([Match.init(), Innings.init(), Ball.init()]);
     let createdMatch;
     try {
       createdMatch = await Match.create({
