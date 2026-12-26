@@ -274,7 +274,9 @@ export async function getCachedMatchInsight(matchId, type = 'summary') {
     insufficientReason: context.insufficientReason,
     cached: Boolean(cachedEntry),
     generatedAt: cachedEntry?.generatedAt || null,
-    sourceSnapshot: cachedEntry?.sourceSnapshot || context.sourceSnapshot,
+    // Always return latest live snapshot alongside live stats; keep cached generation snapshot separate
+    sourceSnapshot: context.sourceSnapshot,
+    insightSnapshot: cachedEntry?.sourceSnapshot || null,
     stats: context.stats,
     insight: cachedEntry?.insight || null,
   };
@@ -304,6 +306,7 @@ export async function generateMatchInsight({
       cached: false,
       generatedAt: null,
       sourceSnapshot: context.sourceSnapshot,
+      insightSnapshot: null,
       stats: context.stats,
       insight: null,
     };
@@ -327,7 +330,8 @@ export async function generateMatchInsight({
         insufficientReason: null,
         cached: true,
         generatedAt: cachedEntry.generatedAt,
-        sourceSnapshot: cachedEntry.sourceSnapshot,
+        sourceSnapshot: context.sourceSnapshot,
+        insightSnapshot: cachedEntry.sourceSnapshot,
         stats: context.stats,
         insight: cachedEntry.insight,
       };
@@ -409,6 +413,7 @@ export async function generateMatchInsight({
     cached: false,
     generatedAt,
     sourceSnapshot: context.sourceSnapshot,
+    insightSnapshot: context.sourceSnapshot,
     stats: context.stats,
     insight,
   };

@@ -433,7 +433,14 @@ export default function MatchCentrePage() {
                 chatEventsRef={chatEventsRef}
               />
             )}
-            {activeTab === 'ai' && <AiInsightsPanel match={match} token={token} />}
+            {activeTab === 'ai' && (
+              <AiInsightsPanel
+                match={match}
+                token={token}
+                liveSeq={match.lastSeq || 0}
+                edition={match.edition || 1}
+              />
+            )}
           </div>
         )}
       </main>

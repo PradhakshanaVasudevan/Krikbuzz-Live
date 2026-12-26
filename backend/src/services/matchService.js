@@ -161,8 +161,19 @@ export async function ensureDemoMatch() {
   // Reconcile lastSeq against persisted balls to avoid duplicates after restart
   const latestBall = await Ball.findOne({ matchId: match._id }).sort({ seq: -1 }).select('seq').lean();
   const authoritativeSeq = Math.max(match.lastSeq || 0, latestBall?.seq || 0);
+  let dirty = false;
   if (authoritativeSeq !== match.lastSeq) {
     match.lastSeq = authoritativeSeq;
+    dirty = true;
+  }
+
+  // Defensively clear any stale winner/result text on a live first innings
+  if (match.status === 'live' && match.currentInnings === 1 && match.result) {
+    match.result = '';
+    dirty = true;
+  }
+
+  if (dirty) {
     await match.save();
   }
 
@@ -487,6 +498,7 @@ export async function recordDelivery(matchId, deliveryInput, options = {}) {
         });
 
         match.status = 'live';
+        match.result = '';
         match.inningsSnapshots = [buildScoreSummary(freshInnings)];
         match.scoreSummary = buildScoreSummary(freshInnings);
         transition = 'match_looped';

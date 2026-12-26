@@ -109,12 +109,13 @@ export default function MatchCard({ match }) {
       <div className="relative mt-5 flex items-center justify-between gap-3 border-t border-slate-800/80 pt-3.5">
         <div className="min-w-0">
           <p className="truncate text-xs font-medium text-emerald-300/90">
-            {match.result ||
-              (secondInnings?.target
+            {match.status === 'completed' || (match.currentInnings === 2 && match.result)
+              ? match.result
+              : secondInnings?.target
                 ? `${getTeamShort(match, secondInnings.battingTeam)} target ${secondInnings.target}`
                 : firstInnings
                   ? `${match.tossWinner} chose to ${match.tossDecision}`
-                  : 'Match in progress')}
+                  : 'Match in progress'}
           </p>
           <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-slate-500">
             <MapPin className="h-3 w-3 shrink-0" />

@@ -189,7 +189,9 @@ export function buildGroundedMatchContext(match, inningsList = [], balls = []) {
       oversLimit: match?.oversLimit || 5,
       venue: match?.venue || '',
       status: match?.status || 'live',
-      result: match?.result || '',
+      // Never leak a stale winner/result string while a live first innings is in progress
+      result:
+        match?.status === 'live' && match?.currentInnings === 1 ? '' : match?.result || '',
       homeTeam: match?.teams?.home?.name || '',
       awayTeam: match?.teams?.away?.name || '',
     },

@@ -152,10 +152,11 @@ export default function ScoreboardHeader({
         </div>
 
         <p className="text-xs font-semibold text-emerald-300">
-          {match.result ||
-            (inningsList.length === 1
+          {match.status === 'completed' || (match.currentInnings === 2 && match.result)
+            ? match.result
+            : inningsList.length === 1 || match.currentInnings === 1
               ? `${match.tossWinner} won toss & chose to ${match.tossDecision}`
-              : '')}
+              : ''}
         </p>
       </div>
     </section>

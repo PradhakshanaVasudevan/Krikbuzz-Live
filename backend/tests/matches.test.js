@@ -16,6 +16,7 @@ const { Match } = await import('../src/models/Match.js');
 const { Innings } = await import('../src/models/Innings.js');
 const { Ball } = await import('../src/models/Ball.js');
 const { ballSimulator } = await import('../src/services/ballSimulator.js');
+const { ensureDemoMatch } = await import('../src/services/matchService.js');
 const {
   applyDeliveryToInningsState,
   calculateRequiredRunRate,
@@ -578,8 +579,46 @@ describe('Match APIs, replay, simulator & RBAC (in-memory Mongoose store)', () =
     assert.equal(loopResult.transition, 'match_looped');
     assert.equal(loopResult.match.edition, 2);
     assert.equal(loopResult.match.currentInnings, 1);
+    assert.equal(loopResult.match.status, 'live');
+    assert.equal(loopResult.match.result, ''); // stale winner MUST be cleared on loop
     assert.equal(loopResult.match.lastSeq, 31); // seq NEVER resets!
     assert.equal(ballsStore.length, 31);
+
+    // Subsequent ball in Edition 2 Innings 1 must keep result empty
+    const nextBall = await ballSimulator.tick({ runsOffBat: 1, extraType: 'none', extraRuns: 0 });
+    assert.equal(nextBall.match.result, '');
+  });
+
+  test('ensureDemoMatch clears stale winner result when resuming a live first innings', async () => {
+    const staleDemo = await Match.create({
+      title: 'India vs Australia',
+      format: 'T20',
+      oversLimit: 5,
+      venue: 'Wankhede Stadium, Mumbai',
+      teams: {
+        home: { name: 'India', shortName: 'IND' },
+        away: { name: 'Australia', shortName: 'AUS' },
+      },
+      status: 'live',
+      currentInnings: 1,
+      edition: 2,
+      lastSeq: 30,
+      result: 'Australia won by 8 wickets',
+      isDemo: true,
+    });
+    await Innings.create({
+      matchId: staleDemo._id,
+      edition: 2,
+      inningsNumber: 1,
+      battingTeam: 'India',
+      bowlingTeam: 'Australia',
+      status: 'in_progress',
+    });
+
+    const resumed = await ensureDemoMatch();
+    assert.equal(resumed.status, 'live');
+    assert.equal(resumed.currentInnings, 1);
+    assert.equal(resumed.result, '');
   });
 });
 

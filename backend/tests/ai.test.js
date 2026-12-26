@@ -96,6 +96,34 @@ describe('AI grounded context builder & cache', () => {
     cache.set('k2', { ok: true }, { lastSeq: 5, matchStatus: 'live' }, 1000);
     assert.equal(cache.get('k2', 5, 12000), null); // expired TTL
   });
+
+  test('buildGroundedMatchContext suppresses stale result during live first innings', () => {
+    const match = {
+      title: 'India vs Australia',
+      format: 'T20',
+      oversLimit: 5,
+      edition: 2,
+      currentInnings: 1,
+      lastSeq: 32,
+      status: 'live',
+      result: 'Australia won by 7 wickets',
+      teams: { home: { name: 'India' }, away: { name: 'Australia' } },
+    };
+    const inningsList = [
+      {
+        inningsNumber: 1,
+        battingTeam: 'India',
+        bowlingTeam: 'Australia',
+        totalRuns: 8,
+        wickets: 0,
+        legalBalls: 2,
+        overs: '0.2',
+        runRate: 24,
+      },
+    ];
+    const ctx = buildGroundedMatchContext(match, inningsList, []);
+    assert.equal(ctx.matchMeta.result, '');
+  });
 });
 
 describe('Gemini AI APIs, mocked provider, errors, caching & rate limit', () => {
@@ -300,10 +328,39 @@ describe('Gemini AI APIs, mocked provider, errors, caching & rate limit', () => 
     assert.equal(r2.status, 200);
     const d2 = await r2.json();
     assert.equal(d2.cached, true);
+    assert.equal(d2.insightSnapshot.lastSeq, 3);
+    assert.equal(d2.sourceSnapshot.lastSeq, 3);
     assert.equal(callCount, 1);
 
-    // Match data remains completely unchanged
-    assert.equal([...inningsStore.values()][0].totalRuns, beforeRuns);
+    // Advance match by 2 balls (still inside live cache window of < 3 balls):
+    // verified sourceSnapshot & stats MUST reflect Seq #5 while insightSnapshot stays Seq #3
+    const mDoc = matches.get(matchId);
+    const iDoc = [...inningsStore.values()][0];
+    mDoc.lastSeq = 5;
+    iDoc.totalRuns = 20;
+    iDoc.legalBalls = 5;
+    iDoc.overs = '0.5';
+    iDoc.runRate = 24;
+    ballsStore.push(
+      { matchId: mDoc._id, edition: 1, inningsNumber: 1, seq: 4, over: 0, batter: 'Rohit', bowler: 'Starc', runsOffBat: 2, totalRuns: 2, isLegal: true, isWicket: false, extras: { type: 'none', runs: 0 }, badge: '2' },
+      { matchId: mDoc._id, edition: 1, inningsNumber: 1, seq: 5, over: 0, batter: 'Rohit', bowler: 'Starc', runsOffBat: 4, totalRuns: 4, isLegal: true, isWicket: false, extras: { type: 'none', runs: 0 }, badge: '4' }
+    );
+
+    const cachedGetRes = await fetch(`${baseUrl}/api/matches/${matchId}/ai?type=summary`, {
+      headers: { Authorization: `Bearer ${fanToken}` },
+    });
+    assert.equal(cachedGetRes.status, 200);
+    const cachedGet = await cachedGetRes.json();
+    assert.equal(cachedGet.cached, true);
+    assert.equal(cachedGet.sourceSnapshot.lastSeq, 5);
+    assert.equal(cachedGet.sourceSnapshot.totalRuns, 20);
+    assert.equal(cachedGet.stats.batters[0].runs, 20);
+    assert.equal(cachedGet.insightSnapshot.lastSeq, 3);
+    assert.equal(cachedGet.insightSnapshot.totalRuns, 14);
+    assert.equal(callCount, 1); // zero extra Gemini calls!
+
+    // Match data remains completely unchanged (still 20, not overwritten)
+    assert.equal(iDoc.totalRuns, 20);
 
     // post_match blocked on live match (409)
     const pmRes = await fetch(`${baseUrl}/api/matches/${matchId}/ai/generate`, {

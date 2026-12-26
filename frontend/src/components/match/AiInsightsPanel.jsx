@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -30,7 +30,7 @@ function formatTime(iso) {
   }
 }
 
-export default function AiInsightsPanel({ match, token }) {
+export default function AiInsightsPanel({ match, token, liveSeq = 0, edition = 1 }) {
   const matchId = match?.id;
   const isCompleted = match?.status === 'completed';
 
@@ -41,40 +41,86 @@ export default function AiInsightsPanel({ match, token }) {
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
 
-  const loadCached = useCallback(async () => {
-    if (!matchId || !token) return;
-    setIsLoading(true);
-    setError('');
-    setActionError('');
-
-    try {
-      const res = await fetchCachedAiInsight(matchId, mode, token);
-      setData(res);
-    } catch (err) {
-      setError(err.message || 'Unable to load AI insights.');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [matchId, mode, token]);
+  const isGeneratingRef = useRef(false);
+  const requestIdRef = useRef(0);
+  const lastSyncedEditionRef = useRef(edition);
 
   useEffect(() => {
-    loadCached();
-  }, [loadCached]);
+    isGeneratingRef.current = isGenerating;
+  }, [isGenerating]);
+
+  const loadCached = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!matchId || !token) return;
+      if (silent && isGeneratingRef.current) return;
+
+      const reqId = ++requestIdRef.current;
+      if (!silent) {
+        setIsLoading(true);
+        setError('');
+        setActionError('');
+      }
+
+      try {
+        const res = await fetchCachedAiInsight(matchId, mode, token);
+        // Ignore stale responses if a newer load or generation completed meanwhile
+        if (reqId !== requestIdRef.current || (silent && isGeneratingRef.current)) return;
+        setData(res);
+      } catch (err) {
+        if (reqId !== requestIdRef.current || silent) return;
+        setError(err.message || 'Unable to load AI insights.');
+      } finally {
+        if (!silent && reqId === requestIdRef.current) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [matchId, mode, token]
+  );
+
+  useEffect(() => {
+    lastSyncedEditionRef.current = edition;
+    loadCached({ silent: false });
+  }, [loadCached, edition]);
+
+  // Refresh verified live stats & cache status on new deliveries without calling Gemini
+  useEffect(() => {
+    if (!liveSeq || isLoading || isGeneratingRef.current) return;
+    if (lastSyncedEditionRef.current !== edition) {
+      lastSyncedEditionRef.current = edition;
+    }
+    loadCached({ silent: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSeq]);
 
   const handleGenerate = async (forceRefresh = false) => {
+    const reqId = ++requestIdRef.current;
     setActionError('');
     setIsGenerating(true);
     try {
       const res = await generateAiInsight(matchId, { type: mode, forceRefresh }, token);
-      setData(res);
+      if (reqId === requestIdRef.current) {
+        setData(res);
+      }
     } catch (err) {
-      setActionError(err.message || 'Unable to generate AI insight right now.');
+      if (reqId === requestIdRef.current) {
+        setActionError(err.message || 'Unable to generate AI insight right now.');
+      }
     } finally {
-      setIsGenerating(false);
+      if (reqId === requestIdRef.current) {
+        setIsGenerating(false);
+      }
     }
   };
 
   const source = data?.sourceSnapshot;
+  const insightSource = data?.insightSnapshot || data?.sourceSnapshot;
+  const isInsightBehindLive = Boolean(
+    data?.insight &&
+      source &&
+      insightSource &&
+      (insightSource.edition !== source.edition || insightSource.lastSeq < source.lastSeq)
+  );
   const insight = data?.insight;
   const stats = data?.stats;
   const postMatchLocked = mode === 'post_match' && !isCompleted;
@@ -184,6 +230,11 @@ export default function AiInsightsPanel({ match, token }) {
                     Cached
                   </span>
                 )}
+                {isInsightBehindLive && (
+                  <span className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-300 tabular-nums">
+                    Insight @ Seq #{insightSource.lastSeq}
+                  </span>
+                )}
                 {data.model && (
                   <span className="text-[11px] font-medium text-slate-500">{data.model}</span>
                 )}
@@ -267,9 +318,17 @@ export default function AiInsightsPanel({ match, token }) {
                 )}
 
                 <p className="border-t border-slate-800/80 pt-3 text-[11px] text-slate-500">
-                  {insight.disclaimer} Grounded on Edition #{source?.edition}, Innings #
-                  {source?.inningsNumber}, Score {source?.totalRuns}/{source?.wickets} (
-                  {source?.overs} ov), Seq #{source?.lastSeq} ({source?.ballsAnalyzed} deliveries).
+                  {insight.disclaimer} Insight generated from Edition #{insightSource?.edition},
+                  Innings #{insightSource?.inningsNumber}, Score {insightSource?.totalRuns}/
+                  {insightSource?.wickets} ({insightSource?.overs} ov), Seq #{insightSource?.lastSeq}{' '}
+                  ({insightSource?.ballsAnalyzed} deliveries).
+                  {isInsightBehindLive && source && (
+                    <span className="text-amber-300/90">
+                      {' '}
+                      Live match is now at Seq #{source.lastSeq} ({source.totalRuns}/{source.wickets}
+                      , {source.overs} ov).
+                    </span>
+                  )}
                 </p>
               </div>
             )}
@@ -284,7 +343,8 @@ export default function AiInsightsPanel({ match, token }) {
               </span>
               {source && (
                 <span className="text-[11px] tabular-nums text-slate-400">
-                  {source.totalRuns}/{source.wickets} ({source.overs} ov) • Seq #{source.lastSeq}
+                  Live stats: {source.totalRuns}/{source.wickets} ({source.overs} ov) • Seq #
+                  {source.lastSeq}
                 </span>
               )}
             </div>
