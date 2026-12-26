@@ -42,9 +42,6 @@ export default function AuthLayout({ title, subtitle, children, footer }) {
               <h1 className="text-xl font-bold tracking-tight text-white">
                 Krikbuzz <span className="text-emerald-400">Live</span>
               </h1>
-              <p className="text-xs font-medium uppercase tracking-widest text-emerald-300/80">
-                India AI Open Round 2
-              </p>
             </div>
           </div>
 
